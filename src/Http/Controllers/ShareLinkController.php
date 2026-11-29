@@ -4,17 +4,20 @@ declare(strict_types=1);
 
 namespace Grazulex\ShareLink\Http\Controllers;
 
+use Closure;
 use Grazulex\ShareLink\Events\ShareLinkAccessed;
 use Grazulex\ShareLink\Http\Resources\ShareLinkResource;
 use Grazulex\ShareLink\Models\ShareLink;
 use Grazulex\ShareLink\Notifications\ShareLinkAccessed as ShareLinkAccessedNotification;
 use Grazulex\ShareLink\Services\ShareLinkRevoker;
 use Grazulex\ShareLink\Support\ShareLinkNotifier;
+use Grazulex\ShareLink\Support\ZipStream;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Response as ResponseFacade;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\ResponseHeaderBag;
 use Throwable;
 
@@ -223,6 +226,16 @@ class ShareLinkController
             }
         }
 
+        // Several files: stream a ZIP archive generated on the fly
+        if (is_array($res) && ($res['type'] ?? null) === 'files') {
+            $entries = $this->resolveArchiveEntries($res);
+            if ($entries !== []) {
+                event(new ShareLinkAccessed($model));
+
+                return $this->archiveResponse($request, $model, $entries, $this->archiveName($res));
+            }
+        }
+
         // Route target resource: redirect to a named route with params
         if (is_array($res)) {
             $type = (string) ($res['type'] ?? '');
@@ -285,10 +298,168 @@ class ShareLinkController
     }
 
     /**
-     * Whether the resource resolves to a deliverable file (local path or disk:path).
+     * Stream the archive (HEAD requests only get the headers).
+     *
+     * @param  list<array{name: string, size: int|null, modified: int|null, open: Closure(): mixed}>  $entries
+     */
+    private function archiveResponse(Request $request, ShareLink $model, array $entries, string $filename): Response
+    {
+        $headers = [
+            'Content-Type' => 'application/zip',
+            'Cache-Control' => 'no-store',
+        ];
+
+        if ($request->isMethod('HEAD')) {
+            return ResponseFacade::make('', 200, $headers + [
+                'Content-Disposition' => (new ResponseHeaderBag())->makeDisposition(ResponseHeaderBag::DISPOSITION_ATTACHMENT, $filename, $this->asciiFallback($filename)),
+            ]);
+        }
+
+        $this->countDownload($request, $model);
+
+        return ResponseFacade::streamDownload(function () use ($entries): void {
+            $zip = new ZipStream();
+            foreach ($entries as $entry) {
+                $stream = ($entry['open'])();
+                if (! is_resource($stream)) {
+                    continue;
+                }
+
+                try {
+                    $zip->addStream($entry['name'], $stream, $entry['size'], $entry['modified']);
+                } finally {
+                    fclose($stream);
+                }
+            }
+            $zip->finish();
+        }, $filename, $headers);
+    }
+
+    /**
+     * Resolve the deliverable files of a files resource; missing files are skipped.
+     *
+     * @param  array<array-key, mixed>  $res
+     * @return list<array{name: string, size: int|null, modified: int|null, open: Closure(): mixed}>
+     */
+    private function resolveArchiveEntries(array $res): array
+    {
+        $files = $res['files'] ?? null;
+        if (! is_array($files)) {
+            return [];
+        }
+
+        $entries = [];
+        foreach ($files as $entryName => $file) {
+            if (! is_string($file) || $file === '') {
+                continue;
+            }
+
+            $entry = $this->resolveArchiveEntry($file);
+            if ($entry === null) {
+                continue;
+            }
+
+            if (is_string($entryName) && mb_trim($entryName) !== '') {
+                $entry['name'] = $entryName;
+            }
+
+            $entries[] = $entry;
+        }
+
+        return $entries;
+    }
+
+    /**
+     * @return array{name: string, size: int|null, modified: int|null, open: Closure(): mixed}|null
+     */
+    private function resolveArchiveEntry(string $file): ?array
+    {
+        if (is_file($file) && is_readable($file)) {
+            $size = @filesize($file);
+            $modified = @filemtime($file);
+
+            return [
+                'name' => basename($file),
+                'size' => $size === false ? null : $size,
+                'modified' => $modified === false ? null : $modified,
+                'open' => static fn (): mixed => @fopen($file, 'rb'),
+            ];
+        }
+
+        if (! str_contains($file, ':')) {
+            return null;
+        }
+
+        [$disk, $path] = explode(':', $file, 2);
+        try {
+            $fs = Storage::disk($disk);
+            $exists = $fs->exists($path);
+        } catch (Throwable) {
+            return null;
+        }
+        if (! $exists) {
+            return null;
+        }
+
+        $size = null;
+        $modified = null;
+        try {
+            $size = $fs->size($path);
+        } catch (Throwable) {
+            // ignore if driver does not support size
+        }
+        try {
+            $modified = $fs->lastModified($path);
+        } catch (Throwable) {
+            // ignore if driver does not support timestamps
+        }
+
+        return [
+            'name' => basename($path),
+            'size' => $size,
+            'modified' => $modified,
+            'open' => static fn (): mixed => $fs->readStream($path),
+        ];
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $res
+     */
+    private function archiveName(array $res): string
+    {
+        $name = $res['name'] ?? null;
+        if (! is_string($name) || mb_trim($name) === '') {
+            return ZipStream::DEFAULT_ARCHIVE_NAME;
+        }
+
+        $name = basename(str_replace('\\', '/', mb_trim($name)));
+        if (in_array($name, ['', '.', '..'], true)) {
+            return ZipStream::DEFAULT_ARCHIVE_NAME;
+        }
+
+        return str_ends_with(mb_strtolower($name), '.zip') ? $name : $name.'.zip';
+    }
+
+    /**
+     * ASCII-only fallback for the Content-Disposition filename.
+     */
+    private function asciiFallback(string $filename): string
+    {
+        $ascii = (string) preg_replace('/[^\x20-\x7E]|[%\/\\\\"]/', '_', $filename);
+
+        return $ascii === '' ? ZipStream::DEFAULT_ARCHIVE_NAME : $ascii;
+    }
+
+    /**
+     * Whether the resource resolves to a deliverable file (local path or disk:path,
+     * or a files resource with at least one available file).
      */
     private function isFileResource(mixed $res): bool
     {
+        if (is_array($res) && ($res['type'] ?? null) === 'files') {
+            return $this->resolveArchiveEntries($res) !== [];
+        }
+
         if (! is_string($res)) {
             return false;
         }

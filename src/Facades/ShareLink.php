@@ -8,7 +8,7 @@ use Grazulex\ShareLink\Services\ShareLinkManager;
 use Illuminate\Support\Facades\Facade;
 
 /**
- * @method static \Grazulex\ShareLink\Services\PendingShareLink create(string $resource)
+ * @method static \Grazulex\ShareLink\Services\PendingShareLink create(string|array $resource)
  */
 class ShareLink extends Facade
 {

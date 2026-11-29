@@ -16,7 +16,11 @@ class ShareLinkManager
     /**
      * Create a new share link for a resource.
      *
-     * @param  string|array<string, mixed>  $resource  File path or array (route/model definition)
+     * A list of files (local paths or disk:path references) is shared as a
+     * single ZIP archive generated on the fly; it is a shorthand for
+     * ['type' => 'files', 'files' => [...]].
+     *
+     * @param  string|array<array-key, mixed>  $resource  File path, list of files, or array (route/model/files definition)
      */
     public function create(string|array $resource): PendingShareLink
     {
@@ -62,7 +66,7 @@ class PendingShareLink
     private bool $maxDownloadsSet = false;
 
     /**
-     * @param  string|array<string, mixed>  $resource  File path or array (route/model definition)
+     * @param  string|array<array-key, mixed>  $resource  File path, list of files, or array (route/model/files definition)
      */
     public function __construct(string|array $resource)
     {
@@ -155,12 +159,22 @@ class PendingShareLink
      *
      * Canonical keys are "name" and "params"; "route" and "parameters" are
      * accepted as aliases. When both are given, the canonical key wins.
+     * A plain list of files is expanded to a files resource.
      *
-     * @param  array<string, mixed>  $resource
-     * @return array<string, mixed>
+     * @param  array<array-key, mixed>  $resource
+     * @return array<array-key, mixed>
      */
     private function normalizeArrayResource(array $resource): array
     {
+        // Shorthand: a plain list of files is shared as a ZIP archive
+        if ($resource !== [] && array_is_list($resource)) {
+            $resource = ['type' => 'files', 'files' => $resource];
+        }
+
+        if (($resource['type'] ?? null) === 'files') {
+            return $this->normalizeFilesResource($resource);
+        }
+
         if (($resource['type'] ?? null) !== 'route') {
             return $resource;
         }
@@ -178,9 +192,39 @@ class PendingShareLink
     }
 
     /**
+     * Normalize the archive name of a files resource (basename, ".zip" suffix).
+     *
+     * @param  array<array-key, mixed>  $resource
+     * @return array<array-key, mixed>
+     */
+    private function normalizeFilesResource(array $resource): array
+    {
+        if (! array_key_exists('name', $resource) || $resource['name'] === null) {
+            unset($resource['name']);
+
+            return $resource;
+        }
+
+        if (! is_string($resource['name']) || mb_trim($resource['name']) === '') {
+            throw new InvalidArgumentException('Files resource "name" must be a non-empty string.');
+        }
+
+        $name = basename(str_replace('\\', '/', mb_trim($resource['name'])));
+        if (in_array($name, ['', '.', '..'], true)) {
+            throw new InvalidArgumentException('Files resource "name" must be a non-empty string.');
+        }
+        if (! str_ends_with(mb_strtolower($name), '.zip')) {
+            $name .= '.zip';
+        }
+        $resource['name'] = $name;
+
+        return $resource;
+    }
+
+    /**
      * Validate array resource structure.
      *
-     * @param  array<string, mixed>  $resource
+     * @param  array<array-key, mixed>  $resource
      *
      * @throws InvalidArgumentException
      */
@@ -206,8 +250,21 @@ class PendingShareLink
             if (! isset($resource['id'])) {
                 throw new InvalidArgumentException('Model resource must have a non-null "id" key.');
             }
+        } elseif ($type === 'files') {
+            $files = $resource['files'] ?? null;
+            if (! is_array($files) || $files === []) {
+                throw new InvalidArgumentException('Files resource must have a non-empty "files" array.');
+            }
+            foreach ($files as $entryName => $file) {
+                if (! is_string($file) || mb_trim($file) === '') {
+                    throw new InvalidArgumentException('Files resource entries must be non-empty strings (local path or disk:path).');
+                }
+                if (is_string($entryName) && mb_trim($entryName) === '') {
+                    throw new InvalidArgumentException('Files resource entry names must be non-empty strings.');
+                }
+            }
         } else {
-            throw new InvalidArgumentException('Array resource type must be "route" or "model". Got: '.$type);
+            throw new InvalidArgumentException('Array resource type must be "route", "model" or "files". Got: '.$type);
         }
     }
 }

@@ -124,6 +124,18 @@ $link = ShareLink::create([
 ->generate();
 ```
 
+### 🗂️ Several Files in One Link (ZIP)
+```php
+// Served as a ZIP archive streamed on the fly (no temporary file)
+$link = ShareLink::create([
+    'type' => 'files',
+    'files' => ['/path/to/quote.pdf', 'private:plans/floor-1.pdf'],
+    'name' => 'contractor-pack.zip',
+])
+->expiresIn(48)
+->generate();
+```
+
 ### 🔥 Advanced Security Features
 ```php
 // Burn-after-reading link with IP restrictions

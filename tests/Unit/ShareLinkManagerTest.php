@@ -176,4 +176,53 @@ it('throws exception when array resource has invalid type', function (): void {
     $manager->create([
         'type' => 'invalid',
     ]);
-})->throws(InvalidArgumentException::class, 'Array resource type must be "route" or "model". Got: invalid');
+})->throws(InvalidArgumentException::class, 'Array resource type must be "route", "model" or "files". Got: invalid');
+
+it('accepts a list of files as a files resource', function (): void {
+    $model = (new ShareLinkManager())->create(['/tmp/a.pdf', 'local:docs/b.pdf'])->generate();
+
+    expect($model->resource)->toBe([
+        'type' => 'files',
+        'files' => ['/tmp/a.pdf', 'local:docs/b.pdf'],
+    ]);
+});
+
+it('accepts an explicit files resource with entry names and an archive name', function (): void {
+    $model = (new ShareLinkManager())->create([
+        'type' => 'files',
+        'files' => ['contract.pdf' => '/tmp/x.pdf', '/tmp/annex.pdf'],
+        'name' => 'contractor',
+    ])->generate();
+
+    expect($model->fresh()->resource)->toBe([
+        'type' => 'files',
+        'files' => ['contract.pdf' => '/tmp/x.pdf', 0 => '/tmp/annex.pdf'],
+        'name' => 'contractor.zip',
+    ]);
+});
+
+it('keeps an archive name that already ends with .zip', function (): void {
+    $model = (new ShareLinkManager())->create([
+        'type' => 'files',
+        'files' => ['/tmp/a.pdf'],
+        'name' => '../Bundle.ZIP',
+    ])->generate();
+
+    expect($model->resource['name'])->toBe('Bundle.ZIP');
+});
+
+it('throws exception when a files resource has no files', function (): void {
+    (new ShareLinkManager())->create(['type' => 'files', 'files' => []]);
+})->throws(InvalidArgumentException::class, 'Files resource must have a non-empty "files" array.');
+
+it('throws exception when a files resource entry is not a string', function (): void {
+    (new ShareLinkManager())->create(['/tmp/a.pdf', ['nested']]);
+})->throws(InvalidArgumentException::class, 'Files resource entries must be non-empty strings (local path or disk:path).');
+
+it('throws exception when a files resource has an invalid archive name', function (): void {
+    (new ShareLinkManager())->create(['type' => 'files', 'files' => ['/tmp/a.pdf'], 'name' => '  ']);
+})->throws(InvalidArgumentException::class, 'Files resource "name" must be a non-empty string.');
+
+it('still rejects an empty array resource', function (): void {
+    (new ShareLinkManager())->create([]);
+})->throws(InvalidArgumentException::class, 'Array resource must have a "type" key.');

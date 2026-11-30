@@ -101,6 +101,21 @@ return [
         'log' => env('SHARELINK_OBSERVABILITY_LOG', true),
         'metrics' => env('SHARELINK_OBSERVABILITY_METRICS', false),
         // no tokens/IPs in logs; only non-PII fields are included
+
+        // Default metrics sink, used when 'metrics' is enabled and the application
+        // does not bind its own Grazulex\ShareLink\Contracts\MetricsSink implementation.
+        'sink' => [
+            // 'cache' (counters in the cache), 'log' (structured log entries), 'null' (discard),
+            // or the class name of a MetricsSink implementation
+            'driver' => env('SHARELINK_METRICS_DRIVER', 'cache'),
+            // Cache driver options (null store = default cache store, null ttl = keep forever)
+            'cache_store' => env('SHARELINK_METRICS_CACHE_STORE', null),
+            'prefix' => env('SHARELINK_METRICS_PREFIX', 'sharelink:metrics:'),
+            'ttl' => env('SHARELINK_METRICS_TTL', null), // seconds
+            // Log driver options (null channel = default log channel)
+            'log_channel' => env('SHARELINK_METRICS_LOG_CHANNEL', null),
+            'log_level' => env('SHARELINK_METRICS_LOG_LEVEL', 'info'),
+        ],
     ],
 
     'user_tracking' => [

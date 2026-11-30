@@ -9,6 +9,8 @@ use Grazulex\ShareLink\Console\ListShareLinks;
 use Grazulex\ShareLink\Console\NotifyMissedShareLinks;
 use Grazulex\ShareLink\Console\PruneShareLinks;
 use Grazulex\ShareLink\Console\RevokeShareLink;
+use Grazulex\ShareLink\Contracts\MetricsSink;
+use Grazulex\ShareLink\Metrics\MetricsSinkFactory;
 use Grazulex\ShareLink\Services\ShareLinkManager;
 use Grazulex\ShareLink\Support\ShareLinkObserver;
 use Illuminate\Console\Scheduling\Schedule;
@@ -21,6 +23,10 @@ class ShareLinkServiceProvider extends ServiceProvider
     {
         $this->mergeConfigFrom(__DIR__.'/../config/sharelink.php', 'sharelink');
         $this->app->singleton(ShareLinkManager::class, fn (): ShareLinkManager => new ShareLinkManager());
+
+        // Default metrics sink, chosen by sharelink.observability.sink.driver.
+        // An application binding of MetricsSink always takes precedence.
+        $this->app->bindIf(MetricsSink::class, fn (): MetricsSink => new MetricsSinkFactory($this->app)->make());
     }
 
     public function boot(): void

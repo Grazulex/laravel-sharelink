@@ -135,8 +135,10 @@ class ShareLinkController
                         if ($start <= $end && $end < $size) {
                             $length = ($end - $start) + 1;
 
-                            // Only the first chunk of a ranged transfer counts as a download
-                            if ($start === 0) {
+                            // Without a download limit, only the first chunk of a ranged transfer counts
+                            // as a download. With a limit, every ranged request counts: otherwise the whole
+                            // file could be fetched again and again with ranges that do not start at byte 0.
+                            if ($start === 0 || $model->maxDownloads() !== null) {
                                 $this->countDownload($request, $model);
                             }
 

@@ -165,7 +165,7 @@ class ShareLinkController
                                         break;
                                     }
                                     echo $chunk;
-                                    $remaining -= mb_strlen($chunk);
+                                    $remaining -= mb_strlen($chunk, '8bit'); // byte length, not characters
                                 }
                                 @fclose($fh);
                             }, 206, [

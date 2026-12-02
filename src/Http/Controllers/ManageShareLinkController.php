@@ -26,9 +26,7 @@ class ManageShareLinkController
             ], 404);
         }
 
-        // Optional gate authorization
-        $ability = config('sharelink.management.gate');
-        if (is_string($ability) && $ability !== '' && Gate::denies($ability, [$model])) {
+        if (! $this->canManage($request, $model)) {
             return ResponseFacade::json([
                 'status' => 403,
                 'code' => 'sharelink.forbidden',
@@ -65,9 +63,7 @@ class ManageShareLinkController
             ], 404);
         }
 
-        // Optional gate authorization
-        $ability = config('sharelink.management.gate');
-        if (is_string($ability) && $ability !== '' && Gate::denies($ability, [$model])) {
+        if (! $this->canManage($request, $model)) {
             return ResponseFacade::json([
                 'status' => 403,
                 'code' => 'sharelink.forbidden',
@@ -79,5 +75,26 @@ class ManageShareLinkController
         $manager->extend($model, $hours);
 
         return (new ShareLinkResource($model->fresh()))->response();
+    }
+
+    /**
+     * Knowing the token only grants access to the shared resource, never the right
+     * to manage the link. With a configured gate, the gate decides; without one,
+     * only the authenticated user recorded as the link creator (created_by) may manage it.
+     */
+    private function canManage(Request $request, ShareLink $model): bool
+    {
+        $ability = config('sharelink.management.gate');
+        if (is_string($ability) && $ability !== '') {
+            return Gate::allows($ability, [$model]);
+        }
+
+        $user = $request->user();
+        $owner = $model->getAttribute('created_by');
+        if ($user === null || $owner === null || $owner === '') {
+            return false;
+        }
+
+        return (string) $user->getAuthIdentifier() === (string) $owner;
     }
 }

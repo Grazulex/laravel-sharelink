@@ -39,3 +39,21 @@ it('supports HTTP Range requests for local files', function (): void {
 
     @unlink($tmp);
 });
+
+it('sends exactly the requested bytes for a Range request on multibyte text', function (): void {
+    $tmp = tempnam(sys_get_temp_dir(), 'slk');
+    $data = str_repeat('é', 20000);
+    file_put_contents($tmp, $data);
+
+    $model = ShareLink::create([
+        'resource' => $tmp,
+        'token' => 'range-'.bin2hex(random_bytes(6)),
+    ]);
+
+    $response = $this->withHeaders(['Range' => 'bytes=10-109'])->get('/test-share/'.$model->token);
+
+    $response->assertStatus(206)->assertHeader('Content-Length', '100');
+    expect($response->streamedContent())->toBe(mb_substr($data, 10, 100, '8bit'));
+
+    @unlink($tmp);
+});

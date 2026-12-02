@@ -11,7 +11,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Response;
 use Illuminate\Support\Facades\URL;
-use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\IpUtils;
 
 class EnsureShareLinkIsValid
 {
@@ -72,18 +72,14 @@ class EnsureShareLinkIsValid
         $allowList = array_values(array_filter(array_merge($globalAllow, $metaAllow), static fn ($v): bool => is_string($v) && $v !== ''));
         $denyList = array_values(array_filter(array_merge($globalDeny, $metaDeny), static fn ($v): bool => is_string($v) && $v !== ''));
 
+        // Exact addresses and CIDR blocks, IPv4 and IPv6 (malformed entries never match)
         $inList = function (string $ip, array $list): bool {
             foreach ($list as $entry) {
                 $entry = mb_trim($entry);
                 if ($entry === '') {
                     continue;
                 }
-                if (Str::contains($entry, '/')) {
-                    // CIDR
-                    if ($this->ipInCidr($ip, $entry)) {
-                        return true;
-                    }
-                } elseif ($ip === $entry) {
+                if (IpUtils::checkIp($ip, $entry)) {
                     return true;
                 }
             }
@@ -156,28 +152,5 @@ class EnsureShareLinkIsValid
         $request->attributes->set('sharelink', $model);
 
         return $next($request);
-    }
-
-    private function ipInCidr(string $ip, string $cidr): bool
-    {
-        if ($ip === '' || $cidr === '') {
-            return false;
-        }
-        if (! Str::contains($cidr, '/')) {
-            return $ip === $cidr;
-        }
-        [$subnet, $mask] = explode('/', $cidr, 2);
-        $mask = (int) $mask;
-        // Only IPv4 support for now
-        $ipLong = ip2long($ip);
-        $subnetLong = ip2long($subnet);
-        if ($ipLong === false || $subnetLong === false) {
-            return false;
-        }
-        $maskLong = -1 << (32 - $mask);
-        $ipNet = $ipLong & $maskLong;
-        $subnetNet = $subnetLong & $maskLong;
-
-        return $ipNet === $subnetNet;
     }
 }

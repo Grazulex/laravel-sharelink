@@ -226,3 +226,22 @@ it('increments downloads on a freshly created instance', function (): void {
     expect($link->download_count)->toBe(2)
         ->and($link->fresh()->download_count)->toBe(2);
 });
+
+it('counts every ranged request against a download limit', function (): void {
+    $tmp = downloadTestFile(4096);
+    $link = ShareLink::create([
+        'resource' => $tmp,
+        'token' => 'dl-range-limit',
+        'metadata' => ['max_downloads' => 2],
+    ]);
+
+    $this->withHeaders(['Range' => 'bytes=1-'])->get('/share/'.$link->token)->assertStatus(206);
+    $this->withHeaders(['Range' => 'bytes=2048-'])->get('/share/'.$link->token)->assertStatus(206);
+    $this->withHeaders(['Range' => 'bytes=1-'])->get('/share/'.$link->token)
+        ->assertStatus(429)
+        ->assertJsonPath('code', 'sharelink.download_limit_reached');
+
+    expect($link->fresh()->download_count)->toBe(2);
+
+    @unlink($tmp);
+});

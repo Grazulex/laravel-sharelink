@@ -46,7 +46,7 @@ class ShareLinkController
                 ], 429);
             }
 
-            if (! $pwd || ! Hash::check($pwd, $model->password)) {
+            if (! is_string($pwd) || $pwd === '' || ! Hash::check($pwd, $model->password)) {
                 if ($limitEnabled) {
                     RateLimiter::hit($key, (int) config('sharelink.limits.password.decay', 600));
                 }
@@ -66,26 +66,32 @@ class ShareLinkController
 
         // Download limit (separate from max_clicks): only applies to file deliveries
         if ($model->hasReachedDownloadLimit() && $this->isFileResource($model->resource)) {
-            return ResponseFacade::json([
-                'status' => 429,
-                'code' => 'sharelink.download_limit_reached',
-                'title' => 'Download limit reached',
-                'detail' => 'This link has reached its maximum number of downloads.',
-            ], 429);
+            return $this->downloadLimitResponse();
         }
 
-        // Increment usage and mark audit
-        $model->incrementClicks();
-        $model->markAccessed($request->ip());
-
-        // Burn-after-reading: revoke immediately after first successful access
+        // Burn-after-reading: the link may be used once, then it is revoked
         $burnEnabled = (bool) config('sharelink.burn.enabled', true);
+        $isBurn = false;
         if ($burnEnabled) {
             $flagKey = (string) config('sharelink.burn.flag_key', 'burn_after_reading');
             $auto = (bool) config('sharelink.burn.auto_max_clicks', false);
             $isFlagged = (bool) ($model->metadata[$flagKey] ?? false);
             $isAuto = $auto && (int) ($model->max_clicks ?? 0) === 1;
-            if (($isFlagged || $isAuto) && (int) $model->click_count >= 1) {
+            $isBurn = $isFlagged || $isAuto;
+        }
+
+        // Record the access atomically: concurrent requests cannot share the last remaining click
+        $clickLimit = (int) ($model->max_clicks ?? 0) > 0 ? (int) $model->max_clicks : null;
+        if ($isBurn) {
+            $clickLimit = 1;
+        }
+        if (! $model->consumeClick($clickLimit)) {
+            return $this->clickRefusedResponse($model);
+        }
+        $model->markAccessed($request->ip());
+
+        if ($burnEnabled) {
+            if ($isBurn && (int) $model->click_count >= 1) {
                 $strategy = (string) config('sharelink.burn.strategy', 'revoke');
                 if ($strategy === 'delete') {
                     // Hard delete after first access
@@ -105,7 +111,9 @@ class ShareLinkController
                 // X-Sendfile / X-Accel-Redirect
                 $xAccel = (string) (config('sharelink.delivery.x_accel_redirect') ?? '');
                 if (config('sharelink.delivery.x_sendfile') === true) {
-                    $this->countDownload($request, $model);
+                    if (! $this->countDownload($request, $model)) {
+                        return $this->downloadLimitResponse();
+                    }
 
                     return ResponseFacade::make('', 200, [
                         'X-Sendfile' => $res,
@@ -114,7 +122,9 @@ class ShareLinkController
                     ]);
                 }
                 if ($xAccel !== '') {
-                    $this->countDownload($request, $model);
+                    if (! $this->countDownload($request, $model)) {
+                        return $this->downloadLimitResponse();
+                    }
 
                     // Map real path to internal prefix if needed; here we assume res is already under the internal location
                     return ResponseFacade::make('', 200, [
@@ -135,9 +145,11 @@ class ShareLinkController
                         if ($start <= $end && $end < $size) {
                             $length = ($end - $start) + 1;
 
-                            // Only the first chunk of a ranged transfer counts as a download
-                            if ($start === 0) {
-                                $this->countDownload($request, $model);
+                            // Without a download limit, only the first chunk of a ranged transfer counts
+                            // as a download. With a limit, every ranged request counts: otherwise the whole
+                            // file could be fetched again and again with ranges that do not start at byte 0.
+                            if (($start === 0 || $model->maxDownloads() !== null) && ! $this->countDownload($request, $model)) {
+                                return $this->downloadLimitResponse();
                             }
 
                             return ResponseFacade::stream(function () use ($res, $start, $length): void {
@@ -153,7 +165,7 @@ class ShareLinkController
                                         break;
                                     }
                                     echo $chunk;
-                                    $remaining -= mb_strlen($chunk);
+                                    $remaining -= mb_strlen($chunk, '8bit'); // byte length, not characters
                                 }
                                 @fclose($fh);
                             }, 206, [
@@ -184,7 +196,9 @@ class ShareLinkController
                     $headers['Content-Length'] = (string) $size;
                 }
 
-                $this->countDownload($request, $model);
+                if (! $this->countDownload($request, $model)) {
+                    return $this->downloadLimitResponse();
+                }
 
                 $response = response()->download($res, basename($res), $headers);
                 // Ensure disposition as attachment preserves filename
@@ -198,6 +212,10 @@ class ShareLinkController
                 [$disk, $path] = explode(':', $res, 2);
                 $fs = Storage::disk($disk);
                 if ($fs->exists($path)) {
+                    if (! $this->countDownload($request, $model)) {
+                        return $this->downloadLimitResponse();
+                    }
+
                     event(new ShareLinkAccessed($model));
                     $mime = 'application/octet-stream';
                     $filename = basename($path);
@@ -213,8 +231,6 @@ class ShareLinkController
                     } catch (Throwable) {
                         // ignore if driver does not support size
                     }
-
-                    $this->countDownload($request, $model);
 
                     return ResponseFacade::streamDownload(function () use ($stream): void {
                         if (is_resource($stream)) {
@@ -279,14 +295,17 @@ class ShareLinkController
 
     /**
      * Record an actual download. HEAD requests only expose headers and are not counted.
+     * Returns false when the download limit was consumed in the meantime (concurrent requests).
      */
-    private function countDownload(Request $request, ShareLink $model): void
+    private function countDownload(Request $request, ShareLink $model): bool
     {
         if ($request->isMethod('HEAD')) {
-            return;
+            return true;
         }
 
-        $model->incrementDownloads();
+        if (! $model->consumeDownload()) {
+            return false;
+        }
 
         $max = $model->maxDownloads();
         if ($max !== null && $model->downloadCount() === $max) {
@@ -295,6 +314,42 @@ class ShareLinkController
                 $notifier->notify($model, new ShareLinkAccessedNotification($model, ShareLinkAccessedNotification::REASON_DOWNLOAD_LIMIT));
             }
         }
+
+        return true;
+    }
+
+    private function downloadLimitResponse(): Response
+    {
+        return ResponseFacade::json([
+            'status' => 429,
+            'code' => 'sharelink.download_limit_reached',
+            'title' => 'Download limit reached',
+            'detail' => 'This link has reached its maximum number of downloads.',
+        ], 429);
+    }
+
+    /**
+     * Response for an access refused by consumeClick(): the link was revoked or
+     * deleted (e.g. burnt by a concurrent request) or its click limit was consumed.
+     */
+    private function clickRefusedResponse(ShareLink $model): Response
+    {
+        $current = ShareLink::query()->whereKey($model->getKey())->first();
+        if ($current === null || $current->isRevoked()) {
+            return ResponseFacade::json([
+                'status' => 410,
+                'code' => 'sharelink.invalid',
+                'title' => 'Share link is no longer valid',
+                'detail' => 'The link is expired or revoked.',
+            ], 410);
+        }
+
+        return ResponseFacade::json([
+            'status' => 429,
+            'code' => 'sharelink.limit_reached',
+            'title' => 'Usage limit reached',
+            'detail' => 'This link has reached its maximum number of clicks.',
+        ], 429);
     }
 
     /**
@@ -315,7 +370,9 @@ class ShareLinkController
             ]);
         }
 
-        $this->countDownload($request, $model);
+        if (! $this->countDownload($request, $model)) {
+            return $this->downloadLimitResponse();
+        }
 
         return ResponseFacade::streamDownload(function () use ($entries): void {
             $zip = new ZipStream();

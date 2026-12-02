@@ -139,6 +139,61 @@ class ShareLink extends Model
         return $max !== null && $this->downloadCount() >= $max;
     }
 
+    /**
+     * Atomically record one access. The increment only happens while the link is
+     * not revoked and, when $limit is given, while fewer than $limit accesses were
+     * recorded, so concurrent requests cannot consume the same remaining click.
+     *
+     * Returns false when the access was refused (limit already consumed, link revoked or deleted).
+     */
+    public function consumeClick(?int $limit = null): bool
+    {
+        if (! $this->exists) {
+            return false;
+        }
+
+        $query = static::query()->whereKey($this->getKey())->whereNull('revoked_at');
+        if ($limit !== null && $limit > 0) {
+            $query->where('click_count', '<', $limit);
+        }
+
+        if ($query->increment('click_count') === 0) {
+            return false;
+        }
+
+        $this->refreshCounter('click_count');
+
+        return true;
+    }
+
+    /**
+     * Atomically record one download, refusing it once the download limit is
+     * consumed (see maxDownloads()). Always succeeds when the download_count
+     * column is not available.
+     */
+    public function consumeDownload(): bool
+    {
+        if (! $this->exists || ! $this->hasDownloadCounter()) {
+            return true;
+        }
+
+        $query = static::query()->whereKey($this->getKey());
+        $max = $this->maxDownloads();
+        if ($max !== null) {
+            $query->where('download_count', '<', $max);
+        }
+
+        if ($query->increment('download_count') === 0) {
+            $this->refreshCounter('download_count');
+
+            return false;
+        }
+
+        $this->refreshCounter('download_count');
+
+        return true;
+    }
+
     public function markAccessed(?string $ip): void
     {
         if ($this->first_access_at === null) {
@@ -162,5 +217,14 @@ class ShareLink extends Model
                 $model->token = Str::random(32);
             }
         });
+    }
+
+    /**
+     * Load the stored value of a counter column without marking the model dirty.
+     */
+    private function refreshCounter(string $column): void
+    {
+        $this->attributes[$column] = (int) static::query()->whereKey($this->getKey())->value($column);
+        $this->syncOriginalAttribute($column);
     }
 }

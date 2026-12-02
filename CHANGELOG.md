@@ -11,6 +11,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Route resources now accept `route` and `parameters` as aliases of the canonical `name` and `params` keys, so the README "Route Sharing" example no longer throws `Route resource must have a non-empty "name" key.` Aliases are normalized to the canonical keys before storage; existing `name`/`params` usage is unchanged (#12).
 - README examples now use the canonical `name`/`params` keys and hour-based `expiresIn()` values (#12).
 
+## [v1.10.0] - 2026-12-02
+
+### Security
+
+- The revoke and extend management endpoints now require authorization. A configured `sharelink.management.gate` decides; without a gate, only the authenticated user recorded as the link creator (`created_by`) may manage a link, and every other request gets 403. See [GHSA-9qr5-99hp-7hqm](https://github.com/Grazulex/laravel-sharelink/security/advisories/GHSA-9qr5-99hp-7hqm).
+- Every ranged request now counts against an active `max_downloads` limit, and click and download counters are consumed with a single conditional update, so limits can no longer be exceeded with Range requests or concurrent requests. See [GHSA-76xh-g4x6-rpg5](https://github.com/Grazulex/laravel-sharelink/security/advisories/GHSA-76xh-g4x6-rpg5).
+- IP filters now match IPv6 addresses and CIDR blocks; an invalid mask no longer causes a 500 error for every visitor.
+
+### Fixed
+
+- Range responses send exactly the requested bytes (the length was computed with `mb_strlen` on binary data).
+- A non-string `password` parameter is treated as invalid instead of failing with a 500 error.
+
+### Upgrade notes
+
+- If you call the management endpoints without a gate, make sure the caller is authenticated as the link creator, or define `sharelink.management.gate`.
+- On a link limited in downloads, a resumed (Range) download counts as one more download.
+
 ## [v1.4.2] - 2026-11-03
 
 ### Fixed

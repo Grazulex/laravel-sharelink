@@ -12,10 +12,12 @@ return [
     'management' => [
         'enabled' => env('SHARELINK_MANAGEMENT_ENABLED', true),
         'middleware' => [
-            // e.g., 'web', 'auth' — left empty by default for tests
+            // e.g., 'web', 'auth' (needed for the authenticated user to be resolved)
         ],
-        // Optional Gate ability to authorize management actions (revoke/extend) against the ShareLink model
-        // Example: set to 'manage-sharelinks' and define Gate::define('manage-sharelinks', fn ($user, $link) => ...)
+        // Authorization of management actions (revoke/extend). The link token alone never allows them.
+        // When a Gate ability is set, it decides: set to 'manage-sharelinks' and define
+        // Gate::define('manage-sharelinks', fn ($user, $link) => ...).
+        // Without a gate, only the authenticated creator of the link (created_by, see user_tracking) is allowed.
         'gate' => env('SHARELINK_MANAGEMENT_GATE', null),
     ],
     'signed' => [

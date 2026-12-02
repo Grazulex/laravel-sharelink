@@ -46,7 +46,7 @@ class ShareLinkController
                 ], 429);
             }
 
-            if (! $pwd || ! Hash::check($pwd, $model->password)) {
+            if (! is_string($pwd) || $pwd === '' || ! Hash::check($pwd, $model->password)) {
                 if ($limitEnabled) {
                     RateLimiter::hit($key, (int) config('sharelink.limits.password.decay', 600));
                 }

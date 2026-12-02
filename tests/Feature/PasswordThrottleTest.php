@@ -44,3 +44,17 @@ it('resets throttle after a successful password', function (): void {
     $this->get('/share/'.$model->token.'?password=wrong')->assertStatus(401);
     $this->get('/share/'.$model->token.'?password=wrong')->assertStatus(429)->assertJsonPath('code', 'password.throttled');
 });
+
+it('rejects a non-string password as invalid', function (): void {
+    config()->set('sharelink.limits.password.enabled', true);
+
+    $model = ShareLink::create([
+        'resource' => '/tmp/foo.txt',
+        'token' => 'pwd-array-'.bin2hex(random_bytes(6)),
+        'password' => Hash::make('secret123'),
+    ]);
+
+    $this->get('/share/'.$model->token.'?password[]=secret123')
+        ->assertStatus(401)
+        ->assertJsonPath('code', 'password.invalid');
+});
